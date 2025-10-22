@@ -26,33 +26,34 @@ BEGIN
     -- 2. Очищаем таблицу перед загрузкой
     TRUNCATE TABLE DataMart.StaffBonusMart;
 
-    -- 3. Генерация всех месяцев с 2010 по текущий месяц
-    ;WITH Months AS (
-        SELECT CAST('2010-01-01' AS DATE) AS MonthStart
-        UNION ALL
-        SELECT DATEADD(MONTH, 1, MonthStart)
-        FROM Months
-        WHERE MonthStart < DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1)
+    -- 3. Объединяем все месяцы с действиями (аренда или ремонт)
+    ;WITH ActiveMonths AS (
+        SELECT StaffId, DATEFROMPARTS(YEAR([Date]), MONTH([Date]), 1) AS MonthStart
+        FROM RentBook
+        WHERE Paid = 1
+        UNION
+        SELECT StaffId, DATEFROMPARTS(YEAR([Date]), MONTH([Date]), 1)
+        FROM ServiceBook
     )
 
-    -- 4. Загрузка данных с учётом даты найма сотрудника
+    -- 4. Загружаем данные только для активных месяцев и сотрудников
     INSERT INTO DataMart.StaffBonusMart ([Year], [Month], [StaffId], [StaffName], [BonusAmount])
     SELECT 
-        YEAR(m.MonthStart) AS [Year],
-        MONTH(m.MonthStart) AS [Month],
+        YEAR(am.MonthStart) AS [Year],
+        MONTH(am.MonthStart) AS [Month],
         s.Id AS StaffId,
         s.Name AS StaffName,
         CAST((
             (ISNULL(rb.TotalRentPrice, 0) * 0.3 + ISNULL(sb.TotalServicePrice, 0) * 0.8)
             *
             CASE 
-                WHEN DATEDIFF(YEAR, s.DateOn, m.MonthStart) < 1 THEN 0.05
-                WHEN DATEDIFF(YEAR, s.DateOn, m.MonthStart) < 2 THEN 0.10
+                WHEN DATEDIFF(YEAR, s.DateOn, am.MonthStart) < 1 THEN 0.05
+                WHEN DATEDIFF(YEAR, s.DateOn, am.MonthStart) < 2 THEN 0.10
                 ELSE 0.15
             END
         ) AS DECIMAL(18,2)) AS BonusAmount
-    FROM Staff s
-    CROSS JOIN Months m
+    FROM ActiveMonths am
+    INNER JOIN Staff s ON s.Id = am.StaffId
     LEFT JOIN (
         SELECT 
             StaffId,
@@ -62,7 +63,7 @@ BEGIN
         INNER JOIN Bicycle b ON r.BicycleId = b.Id
         WHERE r.Paid = 1
         GROUP BY StaffId, DATEFROMPARTS(YEAR([Date]), MONTH([Date]), 1)
-    ) rb ON s.Id = rb.StaffId AND rb.MonthStart = m.MonthStart
+    ) rb ON s.Id = rb.StaffId AND rb.MonthStart = am.MonthStart
     LEFT JOIN (
         SELECT 
             StaffId,
@@ -70,8 +71,7 @@ BEGIN
             SUM(Price) AS TotalServicePrice
         FROM ServiceBook
         GROUP BY StaffId, DATEFROMPARTS(YEAR([Date]), MONTH([Date]), 1)
-    ) sb ON s.Id = sb.StaffId AND sb.MonthStart = m.MonthStart
-    WHERE m.MonthStart >= DATEFROMPARTS(YEAR(s.DateOn), MONTH(s.DateOn), 1) -- ✅ фильтр по дате найма
-    OPTION (MAXRECURSION 0);  -- чтобы рекурсивный CTE мог генерировать все месяцы до текущего
+    ) sb ON s.Id = sb.StaffId AND sb.MonthStart = am.MonthStart
+    WHERE am.MonthStart >= DATEFROMPARTS(YEAR(s.DateOn), MONTH(s.DateOn), 1);
 END;
 GO
